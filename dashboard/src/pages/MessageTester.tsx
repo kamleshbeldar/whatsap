@@ -1,11 +1,12 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Send, CheckCircle, XCircle, Loader2 } from 'lucide-react';
-import { messageApi, contactApi } from '../services/api';
+import { Send, CheckCircle, XCircle, Loader2, Upload, FileSpreadsheet } from 'lucide-react';
+import { messageApi, contactApi, leadImportApi, type LeadImportSummary } from '../services/api';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useRole } from '../hooks/useRole';
 import { useSessionsQuery, useSessionGroupsQuery } from '../hooks/queries';
 import { PageHeader } from '../components/PageHeader';
+import { inferPhoneColumn, parseCsv } from '../utils/csv';
 import './MessageTester.css';
 
 interface ApiResponse {
@@ -16,6 +17,17 @@ interface ApiResponse {
 }
 
 const messageTypes = ['text', 'image', 'video', 'audio', 'document'] as const;
+
+interface PendingLeadImport {
+  sourceName: string;
+  headers: string[];
+  rows: Record<string, string>[];
+}
+
+function createClientImportKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return `csv-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export function MessageTester() {
   const { t } = useTranslation();
@@ -32,6 +44,13 @@ export function MessageTester() {
   const [mediaUrl, setMediaUrl] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [response, setResponse] = useState<ApiResponse | null>(null);
+  const [pendingLeadImport, setPendingLeadImport] = useState<PendingLeadImport | null>(null);
+  const [phoneColumnKey, setPhoneColumnKey] = useState('');
+  const [defaultCountryCode, setDefaultCountryCode] = useState('91');
+  const [leadImports, setLeadImports] = useState<LeadImportSummary[]>([]);
+  const [leadImportLoading, setLeadImportLoading] = useState(false);
+  const [leadImportError, setLeadImportError] = useState<string | null>(null);
+  const [leadImportNotice, setLeadImportNotice] = useState<string | null>(null);
 
   const { data: groups = [], isLoading: loadingGroups } = useSessionGroupsQuery(
     session,
@@ -52,6 +71,31 @@ export function MessageTester() {
       setSelectedGroup('');
     }
   }, [groups, selectedGroup, recipientType]);
+
+  useEffect(() => {
+    if (!session) {
+      setLeadImports([]);
+      return;
+    }
+
+    let active = true;
+    setLeadImportLoading(true);
+    void leadImportApi
+      .list(session)
+      .then(imports => {
+        if (active) setLeadImports(imports);
+      })
+      .catch(error => {
+        if (active) setLeadImportError(error instanceof Error ? error.message : 'Unable to load import history');
+      })
+      .finally(() => {
+        if (active) setLeadImportLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [session]);
 
   const handleSend = async () => {
     const targetId = recipientType === 'group' ? selectedGroup : recipient;
@@ -102,6 +146,50 @@ export function MessageTester() {
       });
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleCsvSelection = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    setLeadImportError(null);
+    setLeadImportNotice(null);
+    try {
+      const parsed = parseCsv(await file.text());
+      if (parsed.rows.length === 0) throw new Error('CSV has no lead rows');
+      if (parsed.rows.length > 500) throw new Error('Import up to 500 rows at a time');
+      setPendingLeadImport({ sourceName: file.name, headers: parsed.headers, rows: parsed.rows });
+      setPhoneColumnKey(inferPhoneColumn(parsed.headers));
+    } catch (error) {
+      setPendingLeadImport(null);
+      setLeadImportError(error instanceof Error ? error.message : 'Unable to read CSV');
+    }
+  };
+
+  const handleLeadImport = async () => {
+    if (!session || !pendingLeadImport || !canWrite) return;
+
+    setLeadImportLoading(true);
+    setLeadImportError(null);
+    setLeadImportNotice(null);
+    try {
+      const saved = await leadImportApi.create(session, {
+        clientImportKey: createClientImportKey(),
+        sourceName: pendingLeadImport.sourceName,
+        headers: pendingLeadImport.headers,
+        phoneColumnKey: phoneColumnKey || undefined,
+        defaultCountryCode: defaultCountryCode || undefined,
+        rows: pendingLeadImport.rows.map(fields => ({ fields })),
+      });
+      setLeadImports(current => [saved, ...current.filter(item => item.id !== saved.id)]);
+      setLeadImportNotice(`${saved.newRows} new, ${saved.duplicateRows} duplicate, ${saved.noPhoneRows} without phone`);
+      setPendingLeadImport(null);
+    } catch (error) {
+      setLeadImportError(error instanceof Error ? error.message : 'Unable to save import');
+    } finally {
+      setLeadImportLoading(false);
     }
   };
 
@@ -296,6 +384,108 @@ export function MessageTester() {
           )}
         </div>
       </div>
+
+      <section className="lead-import-section" aria-labelledby="lead-import-title">
+        <div className="lead-import-heading">
+          <div>
+            <h2 id="lead-import-title">Lead Imports</h2>
+            <span>CSV import log</span>
+          </div>
+          <label className={`csv-import-button ${!canWrite || !session ? 'is-disabled' : ''}`}>
+            <Upload size={16} />
+            <span>Choose CSV</span>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={handleCsvSelection}
+              disabled={!canWrite || !session || leadImportLoading}
+            />
+          </label>
+        </div>
+
+        {leadImportError && <div className="lead-import-alert error">{leadImportError}</div>}
+        {leadImportNotice && <div className="lead-import-alert success">{leadImportNotice}</div>}
+
+        <div className="lead-import-grid">
+          <div className="lead-import-workspace">
+            {pendingLeadImport ? (
+              <>
+                <div className="csv-file-summary">
+                  <FileSpreadsheet size={22} />
+                  <div>
+                    <strong>{pendingLeadImport.sourceName}</strong>
+                    <span>{pendingLeadImport.rows.length} rows · {pendingLeadImport.headers.length} columns</span>
+                  </div>
+                </div>
+
+                <div className="lead-import-controls">
+                  <div className="form-group">
+                    <label>Phone column</label>
+                    <select value={phoneColumnKey} onChange={event => setPhoneColumnKey(event.target.value)}>
+                      <option value="">No phone column selected</option>
+                      {pendingLeadImport.headers.map(header => (
+                        <option key={header} value={header}>
+                          {header}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group country-code-input">
+                    <label>Default country code</label>
+                    <input
+                      value={defaultCountryCode}
+                      onChange={event => setDefaultCountryCode(event.target.value.replace(/\D/g, '').slice(0, 4))}
+                      inputMode="numeric"
+                      placeholder="91"
+                    />
+                  </div>
+                </div>
+
+                <div className="csv-header-list" title={pendingLeadImport.headers.join(', ')}>
+                  {pendingLeadImport.headers.slice(0, 12).map(header => (
+                    <span key={header}>{header}</span>
+                  ))}
+                  {pendingLeadImport.headers.length > 12 && <span>+{pendingLeadImport.headers.length - 12}</span>}
+                </div>
+
+                <button className="lead-import-save" onClick={handleLeadImport} disabled={!canWrite || !session || leadImportLoading}>
+                  {leadImportLoading ? <Loader2 className="animate-spin" size={17} /> : <Upload size={17} />}
+                  Save Import
+                </button>
+              </>
+            ) : (
+              <div className="lead-import-empty">Choose a CSV to prepare an import.</div>
+            )}
+          </div>
+
+          <div className="lead-import-history">
+            <div className="lead-import-history-title">
+              <h3>Recent Imports</h3>
+              {leadImportLoading && !pendingLeadImport && <Loader2 className="animate-spin" size={16} />}
+            </div>
+            {leadImports.length === 0 ? (
+              <div className="lead-import-empty">No CSV imports yet.</div>
+            ) : (
+              <div className="lead-import-list">
+                {leadImports.map(item => (
+                  <div className="lead-import-log" key={item.id}>
+                    <div>
+                      <strong>{item.sourceName || 'CSV import'}</strong>
+                      <span>{new Date(item.createdAt).toLocaleString()}</span>
+                    </div>
+                    <div className="lead-import-counts">
+                      <span>{item.totalRows} rows</span>
+                      <span>{item.newRows} new</span>
+                      <span>{item.duplicateRows} duplicate</span>
+                      <span>{item.noPhoneRows} no phone</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

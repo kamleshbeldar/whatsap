@@ -209,8 +209,199 @@
   margin: 0;
 }
 
+.lead-import-section{
+  margin-top: 1.5rem;
+  border: 1px solid var(--border);
+  background: var(--bg-white);
+  padding: 1.5rem;
+}
+
+.lead-import-heading,
+.lead-import-history-title,
+.lead-import-log,
+.csv-file-summary,
+.lead-import-counts{
+  display: flex;
+  align-items: center;
+}
+
+.lead-import-heading{
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.lead-import-heading h2,
+.lead-import-history-title h3{
+  margin: 0;
+}
+
+.lead-import-heading span,
+.csv-file-summary span,
+.lead-import-log span{
+  display: block;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  margin-top: 0.2rem;
+}
+
+.csv-import-button,
+.lead-import-save{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 38px;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius);
+  background: var(--primary);
+  color: white;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.csv-import-button input{
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.csv-import-button.is-disabled,
+.lead-import-save:disabled{
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.lead-import-grid{
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: 1.5rem;
+}
+
+.lead-import-workspace,
+.lead-import-history{
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 1rem;
+}
+
+.csv-file-summary{
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  color: var(--primary);
+}
+
+.csv-file-summary strong{
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.lead-import-controls{
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 130px;
+  gap: 0.75rem;
+}
+
+.lead-import-controls .form-group{
+  margin-bottom: 0.75rem;
+}
+
+.csv-header-list{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 1rem;
+}
+
+.csv-header-list span,
+.lead-import-counts span{
+  border: 1px solid var(--border);
+  padding: 0.2rem 0.45rem;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.lead-import-save{
+  width: 100%;
+}
+
+.lead-import-alert{
+  border-left: 3px solid;
+  padding: 0.6rem 0.75rem;
+  margin-bottom: 1rem;
+  font-size: 0.875rem;
+}
+
+.lead-import-alert.error{
+  border-color: #dc2626;
+  color: #b91c1c;
+  background: #fef2f2;
+}
+
+.lead-import-alert.success{
+  border-color: var(--primary);
+  color: #15803d;
+  background: #f0fdf4;
+}
+
+.lead-import-history-title{
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.lead-import-history-title h3{
+  font-size: 0.9375rem;
+}
+
+.lead-import-list{
+  display: grid;
+  gap: 0.5rem;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.lead-import-log{
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.lead-import-log strong{
+  display: block;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.lead-import-counts{
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+
+.lead-import-empty{
+  min-height: 108px;
+  display: grid;
+  place-items: center;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  background: var(--bg-light);
+  text-align: center;
+  padding: 1rem;
+}
+
 @media (max-width: 1000px) {
   .message-tester .tester-panels{
+    grid-template-columns: 1fr;
+  }
+
+  .lead-import-grid{
     grid-template-columns: 1fr;
   }
 }
@@ -222,6 +413,28 @@
 
   .message-tester .compose-panel, .message-tester .response-panel{
     padding: 1rem;
+  }
+
+  .lead-import-section{
+    padding: 1rem;
+  }
+
+  .lead-import-heading,
+  .lead-import-log{
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .lead-import-heading .csv-import-button{
+    width: 100%;
+  }
+
+  .lead-import-controls{
+    grid-template-columns: 1fr;
+  }
+
+  .lead-import-counts{
+    justify-content: flex-start;
   }
 
   .message-tester .toggle-group{

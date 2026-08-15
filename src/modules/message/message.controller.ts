@@ -5,6 +5,8 @@ import { BulkMessageService } from './bulk-message.service';
 import { SendTextMessageDto, SendMediaMessageDto, MessageResponseDto } from './dto';
 import { SendTemplateMessageDto } from './dto/send-template.dto';
 import { SendBulkMessageDto, BulkMessageResponseDto } from './dto/bulk-message.dto';
+import { CreateLeadImportDto } from './dto/lead-import.dto';
+import { LeadImportService } from './lead-import.service';
 import {
   SendLocationDto,
   SendContactDto,
@@ -22,6 +24,7 @@ export class MessageController {
   constructor(
     private readonly messageService: MessageService,
     private readonly bulkMessageService: BulkMessageService,
+    private readonly leadImportService: LeadImportService,
   ) {}
 
   @Get()
@@ -429,5 +432,33 @@ export class MessageController {
       status: batch.status,
       progress: batch.progress,
     };
+  }
+
+  // ========== Lead CSV Imports ==========
+
+  @Post('lead-imports')
+  @RequireRole(ApiKeyRole.OPERATOR)
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'Save a parsed CSV import and mark duplicate leads by normalized phone number' })
+  @ApiParam({ name: 'sessionId', description: 'Session that owns this lead import' })
+  @ApiResponse({ status: 201, description: 'CSV import saved with new/duplicate counts' })
+  @ApiResponse({ status: 400, description: 'Invalid CSV data or more than 500 rows' })
+  async createLeadImport(@Param('sessionId') sessionId: string, @Body() dto: CreateLeadImportDto) {
+    return this.leadImportService.create(sessionId, dto);
+  }
+
+  @Get('lead-imports')
+  @ApiOperation({ summary: 'List recent CSV import logs for a session' })
+  @ApiParam({ name: 'sessionId', description: 'Session that owns the lead imports' })
+  async listLeadImports(@Param('sessionId') sessionId: string) {
+    return this.leadImportService.list(sessionId);
+  }
+
+  @Get('lead-imports/:importId')
+  @ApiOperation({ summary: 'Get one import log including its retained source rows' })
+  @ApiParam({ name: 'sessionId', description: 'Session that owns the lead import' })
+  @ApiParam({ name: 'importId', description: 'Lead import ID' })
+  async getLeadImport(@Param('sessionId') sessionId: string, @Param('importId') importId: string) {
+    return this.leadImportService.get(sessionId, importId);
   }
 }

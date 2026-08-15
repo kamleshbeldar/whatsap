@@ -117,6 +117,31 @@ export interface MessageResponse {
   timestamp: number;
 }
 
+export interface LeadImportRowPayload {
+  fields: Record<string, string>;
+}
+
+export interface LeadImportPayload {
+  clientImportKey: string;
+  sourceName?: string;
+  headers: string[];
+  phoneColumnKey?: string;
+  defaultCountryCode?: string;
+  rows: LeadImportRowPayload[];
+}
+
+export interface LeadImportSummary {
+  id: string;
+  sourceName: string | null;
+  headers: string[];
+  phoneColumnKey: string | null;
+  totalRows: number;
+  newRows: number;
+  duplicateRows: number;
+  noPhoneRows: number;
+  createdAt: string;
+}
+
 // Chat summary returned by GET /sessions/:id/chats (mirrors the backend ChatSummary).
 export interface Chat {
   id: string;
@@ -577,6 +602,15 @@ export const messageApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+};
+
+export const leadImportApi = {
+  create: (sessionId: string, data: LeadImportPayload) =>
+    request<LeadImportSummary>(`/sessions/${sessionId}/messages/lead-imports`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  list: (sessionId: string) => request<LeadImportSummary[]>(`/sessions/${sessionId}/messages/lead-imports`),
 };
 
 // =============================================================================

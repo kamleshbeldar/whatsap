@@ -1,0 +1,4 @@
+interface:
+  display_name: "WhatsApp Local Outreach"
+  short_description: "Create grounded WhatsApp outreach for Indian local businesses with Lucknow-specific, GBP/SEO/website context."
+  default_prompt: "Create a grounded WhatsApp outreach message for this CSV lead. Use the available business details, keep it brief, relevant to a Lucknow/India business, and focus on Google Business Profile, local SEO, Maps visibility, or website improvement with a soft conversion-oriented call to action."
