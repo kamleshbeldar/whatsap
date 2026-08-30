@@ -63,6 +63,8 @@ export class MessageBatch {
     delayBetweenMessages: number;
     randomizeDelay: boolean;
     stopOnError: boolean;
+    useAi?: boolean;
+    aiPrompt?: string;
   };
 
   @Column({ type: jsonColumnType(), nullable: true })

@@ -52,6 +52,26 @@ export function MessageTester() {
   const [leadImportError, setLeadImportError] = useState<string | null>(null);
   const [leadImportNotice, setLeadImportNotice] = useState<string | null>(null);
 
+  // Bulk Message states
+  const [pendingBulkMessages, setPendingBulkMessages] = useState<PendingLeadImport | null>(null);
+  const [bulkPhoneColumnKey, setBulkPhoneColumnKey] = useState('');
+  const [bulkMessageType, setBulkMessageType] = useState<typeof messageTypes[number]>('text');
+  const [bulkMessageContent, setBulkMessageContent] = useState('');
+  const [bulkMediaUrl, setBulkMediaUrl] = useState('');
+  const [bulkMessageCaption, setBulkMessageCaption] = useState('');
+  const [bulkDelayBetweenMessages, setBulkDelayBetweenMessages] = useState(3000);
+  const [bulkRandomizeDelay, setBulkRandomizeDelay] = useState(true);
+  const [bulkMessages, setBulkMessages] = useState<any[]>([]);
+  const [bulkMessageLoading, setBulkMessageLoading] = useState(false);
+  const [bulkMessageError, setBulkMessageError] = useState<string | null>(null);
+  const [bulkMessageNotice, setBulkMessageNotice] = useState<string | null>(null);
+  const [useAi, setUseAi] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState('Personalize the message to make it natural and engaging based on recipient details.');
+
+  // Active batch status monitoring
+  const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
+  const [batchStatus, setBatchStatus] = useState<any | null>(null);
+
   const { data: groups = [], isLoading: loadingGroups } = useSessionGroupsQuery(
     session,
     recipientType === 'group',
@@ -190,6 +210,141 @@ export function MessageTester() {
       setLeadImportError(error instanceof Error ? error.message : 'Unable to save import');
     } finally {
       setLeadImportLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeBatchId || !session) return;
+
+    let active = true;
+    const poll = async () => {
+      try {
+        const status = await messageApi.getBatchStatus(session, activeBatchId);
+        if (active) {
+          setBatchStatus(status);
+          
+          setBulkMessages(current =>
+            current.map(item =>
+              item.id === status.batchId
+                ? {
+                    ...item,
+                    sentMessages: status.progress.sent,
+                    failedMessages: status.progress.failed,
+                  }
+                : item
+            )
+          );
+
+          if (['completed', 'cancelled', 'failed'].includes(status.status)) {
+            setActiveBatchId(null);
+          }
+        }
+      } catch (err) {
+        console.error('Failed to poll batch status:', err);
+      }
+    };
+
+    poll();
+    const timer = setInterval(poll, 2000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [activeBatchId, session]);
+
+  const handleBulkCsvSelection = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    setBulkMessageError(null);
+    setBulkMessageNotice(null);
+    try {
+      const parsed = parseCsv(await file.text());
+      if (parsed.rows.length === 0) throw new Error('CSV has no rows');
+      if (parsed.rows.length > 500) throw new Error('Send up to 500 messages at a time');
+      setPendingBulkMessages({ sourceName: file.name, headers: parsed.headers, rows: parsed.rows });
+      setBulkPhoneColumnKey(inferPhoneColumn(parsed.headers));
+    } catch (error) {
+      setPendingBulkMessages(null);
+      setBulkMessageError(error instanceof Error ? error.message : 'Unable to read CSV');
+    }
+  };
+
+  const handleSendBulk = async () => {
+    if (!session || !pendingBulkMessages || !bulkPhoneColumnKey || !canWrite) return;
+    setBulkMessageLoading(true);
+    setBulkMessageError(null);
+    setBulkMessageNotice(null);
+    setBatchStatus(null);
+
+    try {
+      const messagesPayload = pendingBulkMessages.rows
+        .map(row => {
+          const rawPhone = row[bulkPhoneColumnKey] || '';
+          let cleanPhone = rawPhone.replace(/\D/g, '');
+          if (cleanPhone.length === 10 && defaultCountryCode) {
+            cleanPhone = `${defaultCountryCode}${cleanPhone}`;
+          }
+          if (!cleanPhone) return null;
+          const chatId = cleanPhone.includes('@') ? cleanPhone : `${cleanPhone}@c.us`;
+
+          const contentPayload: any = {};
+          if (bulkMessageType === 'text') {
+            contentPayload.text = bulkMessageContent;
+          } else {
+            const media = { url: bulkMediaUrl };
+            if (bulkMessageType === 'image') contentPayload.image = media;
+            else if (bulkMessageType === 'video') contentPayload.video = media;
+            else if (bulkMessageType === 'audio') contentPayload.audio = media;
+            else if (bulkMessageType === 'document') contentPayload.document = media;
+            
+            if (bulkMessageType !== 'audio' && bulkMessageCaption) {
+              contentPayload.caption = bulkMessageCaption;
+            }
+          }
+
+          return {
+            chatId,
+            type: bulkMessageType,
+            content: contentPayload,
+            variables: row,
+          };
+        })
+        .filter((msg): msg is Exclude<typeof msg, null> => msg !== null);
+
+      if (messagesPayload.length === 0) {
+        throw new Error('No valid phone numbers found in the selected CSV column');
+      }
+
+      const response = await messageApi.sendBulk(session, {
+        messages: messagesPayload,
+        options: {
+          delayBetweenMessages: bulkDelayBetweenMessages,
+          randomizeDelay: bulkRandomizeDelay,
+          useAi,
+          aiPrompt: useAi ? aiPrompt : undefined,
+        },
+      });
+
+      setBulkMessageNotice(`Bulk campaign started with batch ID: ${response.batchId}`);
+      setActiveBatchId(response.batchId);
+
+      const newCampaign = {
+        id: response.batchId,
+        sourceName: pendingBulkMessages.sourceName,
+        createdAt: new Date().toISOString(),
+        totalMessages: messagesPayload.length,
+        sentMessages: 0,
+        failedMessages: 0,
+      };
+      setBulkMessages(current => [newCampaign, ...current]);
+
+      setPendingBulkMessages(null);
+    } catch (err) {
+      setBulkMessageError(err instanceof Error ? err.message : 'Failed to launch bulk campaign');
+    } finally {
+      setBulkMessageLoading(false);
     }
   };
 
@@ -478,6 +633,235 @@ export function MessageTester() {
                       <span>{item.newRows} new</span>
                       <span>{item.duplicateRows} duplicate</span>
                       <span>{item.noPhoneRows} no phone</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <section className="bulk-message-section" aria-labelledby="bulk-message-title" style={{ marginTop: '2rem' }}>
+        <div className="bulk-message-heading" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+          <div>
+            <h2 id="bulk-message-title">Bulk Messages</h2>
+            <span>Send messages to multiple contacts (requires CSV with phone numbers)</span>
+          </div>
+          <label className={`csv-import-button ${!canWrite || !session ? 'is-disabled' : ''}`}>
+            <Upload size={16} />
+            <span>Choose CSV</span>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={handleBulkCsvSelection}
+              disabled={!canWrite || !session || bulkMessageLoading}
+            />
+          </label>
+        </div>
+
+        {bulkMessageError && <div className="lead-import-alert error">{bulkMessageError}</div>}
+        {bulkMessageNotice && <div className="lead-import-alert success">{bulkMessageNotice}</div>}
+
+        <div className="lead-import-grid">
+          <div className="lead-import-workspace">
+            {pendingBulkMessages ? (
+              <>
+                <div className="csv-file-summary">
+                  <FileSpreadsheet size={22} />
+                  <div>
+                    <strong>{pendingBulkMessages.sourceName}</strong>
+                    <span>{pendingBulkMessages.rows.length} rows · {pendingBulkMessages.headers.length} columns</span>
+                  </div>
+                </div>
+
+                <div className="lead-import-controls" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginTop: '1rem' }}>
+                  <div className="form-group">
+                    <label>Phone column</label>
+                    <select value={bulkPhoneColumnKey} onChange={event => setBulkPhoneColumnKey(event.target.value)}>
+                      <option value="">No phone column selected</option>
+                      {pendingBulkMessages.headers.map(header => (
+                        <option key={header} value={header}>
+                          {header}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label>Message type</label>
+                    <select value={bulkMessageType} onChange={event => setBulkMessageType(event.target.value as any)}>
+                      <option value="text">Text</option>
+                      <option value="image">Image</option>
+                      <option value="video">Video</option>
+                      <option value="audio">Audio</option>
+                      <option value="document">Document</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="bulk-campaign-form" style={{ marginTop: '1rem' }}>
+                  {bulkMessageType === 'text' ? (
+                    <div className="form-group">
+                      <label>Message Template (supports variables like {"{{Name}}"} from CSV)</label>
+                      <textarea
+                        value={bulkMessageContent}
+                        onChange={e => setBulkMessageContent(e.target.value)}
+                        placeholder="Hello {{Name}}, welcome to {{Company}}!"
+                        rows={4}
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <div className="form-group">
+                        <label>Media URL</label>
+                        <input
+                          type="text"
+                          value={bulkMediaUrl}
+                          onChange={e => setBulkMediaUrl(e.target.value)}
+                          placeholder="https://example.com/file.jpg"
+                        />
+                      </div>
+                      {bulkMessageType !== 'audio' && (
+                        <div className="form-group">
+                          <label>Caption Template</label>
+                          <input
+                            type="text"
+                            value={bulkMessageCaption}
+                            onChange={e => setBulkMessageCaption(e.target.value)}
+                            placeholder="Hello {{Name}}, check this out!"
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {/* Puter AI Toggle */}
+                  <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '10px', margin: '1rem 0' }}>
+                    <input
+                      type="checkbox"
+                      id="use-ai-bulk"
+                      checked={useAi}
+                      onChange={e => setUseAi(e.target.checked)}
+                      style={{ width: 'auto', margin: 0 }}
+                    />
+                    <label htmlFor="use-ai-bulk" style={{ margin: 0, fontWeight: 'normal', cursor: 'pointer' }}>
+                      Enable Puter AI Personalization (Fallback to template on failure)
+                    </label>
+                  </div>
+
+                  {useAi && (
+                    <div className="form-group">
+                      <label>AI Instructions / Prompt</label>
+                      <textarea
+                        value={aiPrompt}
+                        onChange={e => setAiPrompt(e.target.value)}
+                        placeholder="Instructions to customize the template text..."
+                        rows={2}
+                      />
+                    </div>
+                  )}
+
+                  {/* Delay & Randomize */}
+                  <div style={{ display: 'flex', gap: '15px' }}>
+                    <div className="form-group" style={{ flex: 1 }}>
+                      <label>Delay (ms)</label>
+                      <input
+                        type="number"
+                        value={bulkDelayBetweenMessages}
+                        onChange={e => setBulkDelayBetweenMessages(parseInt(e.target.value) || 1000)}
+                        min={1000}
+                      />
+                    </div>
+                    <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '1.5rem' }}>
+                      <input
+                        type="checkbox"
+                        id="bulk-randomize-delay"
+                        checked={bulkRandomizeDelay}
+                        onChange={e => setBulkRandomizeDelay(e.target.checked)}
+                        style={{ width: 'auto', margin: 0 }}
+                      />
+                      <label htmlFor="bulk-randomize-delay" style={{ margin: 0, fontWeight: 'normal', cursor: 'pointer' }}>
+                        Randomize
+                      </label>
+                    </div>
+                  </div>
+
+                  <button
+                    className="send-btn"
+                    style={{ width: '100%', marginTop: '1rem', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px' }}
+                    onClick={handleSendBulk}
+                    disabled={!canWrite || !session || !bulkPhoneColumnKey || bulkMessageLoading}
+                  >
+                    {bulkMessageLoading ? <Loader2 className="animate-spin" size={17} /> : <Send size={17} />}
+                    {bulkMessageLoading ? 'Sending Bulk...' : 'Send Bulk Messages'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="lead-import-empty">
+                Choose a CSV to prepare bulk messages.
+                {batchStatus && (
+                  <div className="batch-status-panel" style={{ marginTop: '1.5rem', padding: '1rem', border: '1px solid var(--border)', borderRadius: '6px', background: 'var(--card-bg)', textAlign: 'left' }}>
+                    <h3 style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '0 0 1rem 0', fontSize: '1rem' }}>
+                      <span>Active Campaign Progress ({batchStatus.batchId})</span>
+                      <span className={`status-badge ${batchStatus.status}`} style={{ fontSize: '0.75rem', padding: '2px 8px', borderRadius: '4px', textTransform: 'uppercase', fontWeight: 'bold' }}>
+                        {batchStatus.status}
+                      </span>
+                    </h3>
+
+                    <div style={{ background: '#E5E7EB', height: '8px', borderRadius: '4px', overflow: 'hidden', marginBottom: '1rem' }}>
+                      <div
+                        style={{
+                          background: '#2563EB',
+                          height: '100%',
+                          width: `${((batchStatus.progress.sent + batchStatus.progress.failed) / batchStatus.progress.total) * 100}%`,
+                          transition: 'width 0.3s ease'
+                        }}
+                      />
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', marginBottom: '1rem' }}>
+                      <span>Total: {batchStatus.progress.total}</span>
+                      <span style={{ color: '#16A34A', fontWeight: 'bold' }}>Sent: {batchStatus.progress.sent}</span>
+                      <span style={{ color: '#DC2626', fontWeight: 'bold' }}>Failed: {batchStatus.progress.failed}</span>
+                      <span style={{ color: '#D97706', fontWeight: 'bold' }}>Pending: {batchStatus.progress.pending}</span>
+                    </div>
+
+                    <div style={{ maxHeight: '150px', overflowY: 'auto', border: '1px solid var(--border)', borderRadius: '4px', fontSize: '0.8rem', background: 'var(--bg-main)' }}>
+                      {batchStatus.results?.slice(-5).reverse().map((res: any, idx: number) => (
+                        <div key={idx} style={{ padding: '6px 10px', borderBottom: idx < 4 ? '1px solid var(--border)' : 'none', display: 'flex', justifyContent: 'space-between' }}>
+                          <span className="mono">{res.chatId}</span>
+                          <span style={{ color: res.status === 'sent' ? '#16A34A' : res.status === 'failed' ? '#DC2626' : '#9CA3AF', fontWeight: '500' }}>
+                            {res.status === 'sent' ? 'Sent' : res.status === 'failed' ? `Failed: ${res.error?.message || 'Error'}` : 'Pending'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="lead-import-history">
+            <div className="lead-import-history-title">
+              <h3>Recent Bulk Messages</h3>
+              {bulkMessageLoading && !pendingBulkMessages && <Loader2 className="animate-spin" size={16} />}
+            </div>
+            {bulkMessages.length === 0 ? (
+              <div className="lead-import-empty">No bulk messages sent yet.</div>
+            ) : (
+              <div className="lead-import-list">
+                {bulkMessages.map(item => (
+                  <div className="lead-import-log" key={item.id}>
+                    <div>
+                      <strong>{item.sourceName || 'Bulk message'}</strong>
+                      <span>{new Date(item.createdAt).toLocaleString()}</span>
+                    </div>
+                    <div className="lead-import-counts">
+                      <span>{item.totalMessages} messages</span>
+                      <span>{item.sentMessages} sent</span>
+                      <span>{item.failedMessages} failed</span>
                     </div>
                   </div>
                 ))}

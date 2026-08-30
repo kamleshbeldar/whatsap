@@ -216,6 +216,63 @@ export interface SendMediaPayload {
   caption?: string;
 }
 
+export interface BulkMessageOptions {
+  delayBetweenMessages?: number;
+  randomizeDelay?: boolean;
+  stopOnError?: boolean;
+  useAi?: boolean;
+  aiPrompt?: string;
+}
+
+export interface BulkMessageItem {
+  chatId: string;
+  type: 'text' | 'image' | 'video' | 'audio' | 'document';
+  content: {
+    text?: string;
+    caption?: string;
+    image?: { url?: string; base64?: string; mimetype?: string };
+    video?: { url?: string; base64?: string; mimetype?: string };
+    audio?: { url?: string; base64?: string; mimetype?: string };
+    document?: { url?: string; base64?: string; mimetype?: string; filename?: string };
+  };
+  variables?: Record<string, string>;
+}
+
+export interface SendBulkPayload {
+  batchId?: string;
+  messages: BulkMessageItem[];
+  options?: BulkMessageOptions;
+}
+
+export interface BulkMessageBatchResponse {
+  batchId: string;
+  status: string;
+  totalMessages: number;
+  estimatedCompletionTime?: string;
+  statusUrl: string;
+}
+
+export interface BulkMessageBatchStatusResponse {
+  batchId: string;
+  status: 'pending' | 'processing' | 'completed' | 'cancelled' | 'failed';
+  progress: {
+    total: number;
+    sent: number;
+    failed: number;
+    pending: number;
+    cancelled: number;
+  };
+  results: Array<{
+    chatId: string;
+    status: 'pending' | 'sent' | 'failed' | 'cancelled';
+    messageId?: string;
+    error?: { code: string; message: string };
+    sentAt?: string;
+  }>;
+  startedAt?: string;
+  completedAt?: string;
+}
+
 export interface HealthStatus {
   status: 'ok' | 'error';
   timestamp?: string;
@@ -602,6 +659,13 @@ export const messageApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  sendBulk: (sessionId: string, data: SendBulkPayload) =>
+    request<BulkMessageBatchResponse>(`/sessions/${sessionId}/messages/send-bulk`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  getBatchStatus: (sessionId: string, batchId: string) =>
+    request<BulkMessageBatchStatusResponse>(`/sessions/${sessionId}/messages/batch/${batchId}`),
 };
 
 export const leadImportApi = {

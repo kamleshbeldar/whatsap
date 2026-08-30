@@ -110,6 +110,16 @@ class BulkMessageOptionsDto {
   @IsOptional()
   @IsBoolean()
   stopOnError?: boolean;
+
+  @ApiPropertyOptional({ description: 'Use Puter AI personalization', default: false })
+  @IsOptional()
+  @IsBoolean()
+  useAi?: boolean;
+
+  @ApiPropertyOptional({ description: 'AI prompt instructions for personalization' })
+  @IsOptional()
+  @IsString()
+  aiPrompt?: string;
 }
 
 export class SendBulkMessageDto {
@@ -118,9 +128,9 @@ export class SendBulkMessageDto {
   @IsString()
   batchId?: string;
 
-  @ApiProperty({ description: 'Array of messages (max 100 per request)', type: [BulkMessageItemDto] })
+  @ApiProperty({ description: 'Array of messages (max 500 per request)', type: [BulkMessageItemDto] })
   @IsArray()
-  @ArrayMaxSize(100)
+  @ArrayMaxSize(500)
   @ValidateNested({ each: true })
   @Type(() => BulkMessageItemDto)
   messages: BulkMessageItemDto[];

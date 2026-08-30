@@ -2,6 +2,8 @@ import { Injectable, Logger, BadRequestException, NotFoundException, OnApplicati
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
 import {
   MessageBatch,
   BatchStatus,
@@ -117,6 +119,8 @@ export class BulkMessageService implements OnApplicationBootstrap {
       delayBetweenMessages: dto.options?.delayBetweenMessages ?? 3000,
       randomizeDelay: dto.options?.randomizeDelay ?? true,
       stopOnError: dto.options?.stopOnError ?? false,
+      useAi: dto.options?.useAi ?? false,
+      aiPrompt: dto.options?.aiPrompt ?? undefined,
     };
 
     const progress: BatchProgress = {
@@ -227,7 +231,34 @@ export class BulkMessageService implements OnApplicationBootstrap {
 
       try {
         // Apply template variables
-        const content: BulkMessageContent = this.applyVariables(msg.content, msg.variables);
+        let content: BulkMessageContent = this.applyVariables(msg.content, msg.variables);
+
+        // Puter AI Personalization
+        const useAi = batch.options?.useAi;
+        const aiPrompt = batch.options?.aiPrompt;
+
+        if (useAi && aiPrompt) {
+          if (content.text) {
+            try {
+              this.logger.debug(`Attempting AI personalization for text to ${msg.chatId} via Puter`);
+              const personalizedText = await this.generateAiMessage(content.text, msg.variables || {}, aiPrompt);
+              content = { ...content, text: personalizedText };
+              this.logger.debug(`AI personalization succeeded for text to ${msg.chatId}`);
+            } catch (aiError) {
+              this.logger.warn(`AI personalization failed for text to ${msg.chatId}, falling back to template: ${aiError.message}`);
+            }
+          }
+          if (content.caption) {
+            try {
+              this.logger.debug(`Attempting AI personalization for caption to ${msg.chatId} via Puter`);
+              const personalizedCaption = await this.generateAiMessage(content.caption, msg.variables || {}, aiPrompt);
+              content = { ...content, caption: personalizedCaption };
+              this.logger.debug(`AI personalization succeeded for caption to ${msg.chatId}`);
+            } catch (aiError) {
+              this.logger.warn(`AI personalization failed for caption to ${msg.chatId}, falling back to template: ${aiError.message}`);
+            }
+          }
+        }
 
         // Send message based on type
         const messageResult = await this.sendMessage(engine, msg.chatId, msg.type, content);
@@ -425,5 +456,63 @@ export class BulkMessageService implements OnApplicationBootstrap {
 
   private sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  private getPuterToken(): string | null {
+    try {
+      const credentialsPath = path.join(process.cwd(), 'data', '.ai-credentials.json');
+      if (fs.existsSync(credentialsPath)) {
+        const credentials = JSON.parse(fs.readFileSync(credentialsPath, 'utf8'));
+        return credentials.puterAuthToken || null;
+      }
+    } catch (e) {
+      this.logger.warn(`Failed to read AI credentials: ${e.message}`);
+    }
+    return null;
+  }
+
+  private async generateAiMessage(
+    templateText: string,
+    variables: Record<string, string>,
+    aiPrompt: string,
+  ): Promise<string> {
+    const token = this.getPuterToken();
+    if (!token) {
+      throw new Error('Puter API token is not configured');
+    }
+
+    const variablesStr = Object.entries(variables)
+      .map(([k, v]) => `${k}: "${v}"`)
+      .join(', ');
+
+    const prompt = `You are a professional assistant. Personalize the following message template based on the recipient's details.
+Recipient Details: { ${variablesStr} }
+Message Template: "${templateText}"
+Instructions: ${aiPrompt}
+
+Provide ONLY the personalized message text. Do not include any JSON formatting, markdown block ticks, or additional text. Just output the final message.`;
+
+    const response = await fetch('https://api.puter.com/puterai/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        model: 'gpt-4o-mini',
+        messages: [{ role: 'user', content: prompt }],
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Puter API responded with status ${response.status}`);
+    }
+
+    const data: any = await response.json();
+    const message = data.choices?.[0]?.message?.content;
+    if (!message) {
+      throw new Error('Puter API returned empty response');
+    }
+    return message.trim();
   }
 }
