@@ -666,6 +666,10 @@ export const messageApi = {
     }),
   getBatchStatus: (sessionId: string, batchId: string) =>
     request<BulkMessageBatchStatusResponse>(`/sessions/${sessionId}/messages/batch/${batchId}`),
+  cancelBatch: (sessionId: string, batchId: string) =>
+    request<BulkMessageBatchStatusResponse>(`/sessions/${sessionId}/messages/batch/${batchId}/cancel`, {
+      method: 'POST',
+    }),
 };
 
 export const leadImportApi = {
