@@ -71,6 +71,7 @@ export function MessageTester() {
   // Active batch status monitoring
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
   const [batchStatus, setBatchStatus] = useState<any | null>(null);
+  const [cancelling, setCancelling] = useState(false);
 
   const { data: groups = [], isLoading: loadingGroups } = useSessionGroupsQuery(
     session,
@@ -279,14 +280,32 @@ export function MessageTester() {
     setBatchStatus(null);
 
     try {
+      const skippedNumbers: string[] = [];
       const messagesPayload = pendingBulkMessages.rows
         .map(row => {
           const rawPhone = row[bulkPhoneColumnKey] || '';
           let cleanPhone = rawPhone.replace(/\D/g, '');
-          if (cleanPhone.length === 10 && defaultCountryCode) {
-            cleanPhone = `${defaultCountryCode}${cleanPhone}`;
+          const countryCode = (defaultCountryCode || '').replace(/\D/g, '');
+          // Strip a leading international "00" prefix (e.g. 0091...).
+          if (cleanPhone.startsWith('00')) cleanPhone = cleanPhone.slice(2);
+          // Strip a single leading trunk "0" before a 10-digit national number
+          // (common Indian STD-dialing convention, e.g. 09793118512 -> 9793118512),
+          // then prepend the country code — this is the fix for numbers that were
+          // previously left malformed (11 digits) and rejected by WhatsApp as an
+          // invalid chat id.
+          if (cleanPhone.length === 11 && cleanPhone.startsWith('0')) {
+            cleanPhone = cleanPhone.slice(1);
           }
-          if (!cleanPhone) return null;
+          if (cleanPhone.length === 10 && countryCode) {
+            cleanPhone = `${countryCode}${cleanPhone}`;
+          }
+          // Reject numbers that are still an implausible length for a WhatsApp JID
+          // instead of silently sending a malformed chat id that WhatsApp Web will
+          // reject with a cryptic error.
+          if (!cleanPhone || cleanPhone.length < 10 || cleanPhone.length > 15) {
+            if (rawPhone) skippedNumbers.push(rawPhone);
+            return null;
+          }
           const chatId = cleanPhone.includes('@') ? cleanPhone : `${cleanPhone}@c.us`;
 
           const contentPayload: any = {};
@@ -317,6 +336,11 @@ export function MessageTester() {
         throw new Error('No valid phone numbers found in the selected CSV column');
       }
 
+      const skippedNotice =
+        skippedNumbers.length > 0
+          ? ` (skipped ${skippedNumbers.length} invalid number(s): ${skippedNumbers.slice(0, 5).join(', ')}${skippedNumbers.length > 5 ? '…' : ''})`
+          : '';
+
       const response = await messageApi.sendBulk(session, {
         messages: messagesPayload,
         options: {
@@ -327,7 +351,7 @@ export function MessageTester() {
         },
       });
 
-      setBulkMessageNotice(`Bulk campaign started with batch ID: ${response.batchId}`);
+      setBulkMessageNotice(`Bulk campaign started with batch ID: ${response.batchId}${skippedNotice}`);
       setActiveBatchId(response.batchId);
 
       const newCampaign = {
@@ -345,6 +369,21 @@ export function MessageTester() {
       setBulkMessageError(err instanceof Error ? err.message : 'Failed to launch bulk campaign');
     } finally {
       setBulkMessageLoading(false);
+    }
+  };
+
+  const handleCancelBatch = async () => {
+    if (!session || !activeBatchId) return;
+    setCancelling(true);
+    try {
+      const status = await messageApi.cancelBatch(session, activeBatchId);
+      setBatchStatus(status);
+      setBulkMessageNotice('Bulk campaign cancelled.');
+      setActiveBatchId(null);
+    } catch (err) {
+      setBulkMessageError(err instanceof Error ? err.message : 'Failed to cancel campaign');
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -642,8 +681,8 @@ export function MessageTester() {
         </div>
       </section>
 
-      <section className="bulk-message-section" aria-labelledby="bulk-message-title" style={{ marginTop: '2rem' }}>
-        <div className="bulk-message-heading" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+      <section className="bulk-message-section lead-import-section" aria-labelledby="bulk-message-title">
+        <div className="bulk-message-heading lead-import-heading">
           <div>
             <h2 id="bulk-message-title">Bulk Messages</h2>
             <span>Send messages to multiple contacts (requires CSV with phone numbers)</span>
@@ -675,7 +714,7 @@ export function MessageTester() {
                   </div>
                 </div>
 
-                <div className="lead-import-controls" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginTop: '1rem' }}>
+                <div className="lead-import-controls bulk-controls-grid">
                   <div className="form-group">
                     <label>Phone column</label>
                     <select value={bulkPhoneColumnKey} onChange={event => setBulkPhoneColumnKey(event.target.value)}>
@@ -699,7 +738,7 @@ export function MessageTester() {
                   </div>
                 </div>
 
-                <div className="bulk-campaign-form" style={{ marginTop: '1rem' }}>
+                <div className="bulk-campaign-form">
                   {bulkMessageType === 'text' ? (
                     <div className="form-group">
                       <label>Message Template (supports variables like {"{{Name}}"} from CSV)</label>
@@ -736,15 +775,14 @@ export function MessageTester() {
                   )}
 
                   {/* Puter AI Toggle */}
-                  <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '10px', margin: '1rem 0' }}>
+                  <div className="form-group bulk-checkbox-row">
                     <input
                       type="checkbox"
                       id="use-ai-bulk"
                       checked={useAi}
                       onChange={e => setUseAi(e.target.checked)}
-                      style={{ width: 'auto', margin: 0 }}
                     />
-                    <label htmlFor="use-ai-bulk" style={{ margin: 0, fontWeight: 'normal', cursor: 'pointer' }}>
+                    <label htmlFor="use-ai-bulk">
                       Enable Puter AI Personalization (Fallback to template on failure)
                     </label>
                   </div>
@@ -762,7 +800,7 @@ export function MessageTester() {
                   )}
 
                   {/* Delay & Randomize */}
-                  <div style={{ display: 'flex', gap: '15px' }}>
+                  <div className="bulk-delay-row">
                     <div className="form-group" style={{ flex: 1 }}>
                       <label>Delay (ms)</label>
                       <input
@@ -772,15 +810,14 @@ export function MessageTester() {
                         min={1000}
                       />
                     </div>
-                    <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '1.5rem' }}>
+                    <div className="form-group bulk-checkbox-row bulk-randomize">
                       <input
                         type="checkbox"
                         id="bulk-randomize-delay"
                         checked={bulkRandomizeDelay}
                         onChange={e => setBulkRandomizeDelay(e.target.checked)}
-                        style={{ width: 'auto', margin: 0 }}
                       />
-                      <label htmlFor="bulk-randomize-delay" style={{ margin: 0, fontWeight: 'normal', cursor: 'pointer' }}>
+                      <label htmlFor="bulk-randomize-delay">
                         Randomize
                       </label>
                     </div>
@@ -788,7 +825,6 @@ export function MessageTester() {
 
                   <button
                     className="send-btn"
-                    style={{ width: '100%', marginTop: '1rem', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px' }}
                     onClick={handleSendBulk}
                     disabled={!canWrite || !session || !bulkPhoneColumnKey || bulkMessageLoading}
                   >
@@ -798,40 +834,44 @@ export function MessageTester() {
                 </div>
               </>
             ) : (
-              <div className="lead-import-empty">
-                Choose a CSV to prepare bulk messages.
+              <div className="lead-import-empty bulk-empty-with-status">
+                <span>Choose a CSV to prepare bulk messages.</span>
                 {batchStatus && (
-                  <div className="batch-status-panel" style={{ marginTop: '1.5rem', padding: '1rem', border: '1px solid var(--border)', borderRadius: '6px', background: 'var(--card-bg)', textAlign: 'left' }}>
-                    <h3 style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '0 0 1rem 0', fontSize: '1rem' }}>
-                      <span>Active Campaign Progress ({batchStatus.batchId})</span>
-                      <span className={`status-badge ${batchStatus.status}`} style={{ fontSize: '0.75rem', padding: '2px 8px', borderRadius: '4px', textTransform: 'uppercase', fontWeight: 'bold' }}>
-                        {batchStatus.status}
-                      </span>
-                    </h3>
+                  <div className="batch-status-panel">
+                    <div className="batch-status-header">
+                      <span className="batch-status-title">Active Campaign Progress ({batchStatus.batchId})</span>
+                      <div className="batch-status-actions">
+                        <span className={`status-badge status-badge--${batchStatus.status}`}>{batchStatus.status}</span>
+                        {['pending', 'processing'].includes(batchStatus.status) && (
+                          <button className="cancel-batch-btn" onClick={handleCancelBatch} disabled={cancelling}>
+                            {cancelling ? <Loader2 className="animate-spin" size={14} /> : null}
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    </div>
 
-                    <div style={{ background: '#E5E7EB', height: '8px', borderRadius: '4px', overflow: 'hidden', marginBottom: '1rem' }}>
+                    <div className="batch-progress-bar">
                       <div
+                        className="batch-progress-fill"
                         style={{
-                          background: '#2563EB',
-                          height: '100%',
-                          width: `${((batchStatus.progress.sent + batchStatus.progress.failed) / batchStatus.progress.total) * 100}%`,
-                          transition: 'width 0.3s ease'
+                          width: `${((batchStatus.progress.sent + batchStatus.progress.failed) / (batchStatus.progress.total || 1)) * 100}%`,
                         }}
                       />
                     </div>
 
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', marginBottom: '1rem' }}>
+                    <div className="batch-progress-counts">
                       <span>Total: {batchStatus.progress.total}</span>
-                      <span style={{ color: '#16A34A', fontWeight: 'bold' }}>Sent: {batchStatus.progress.sent}</span>
-                      <span style={{ color: '#DC2626', fontWeight: 'bold' }}>Failed: {batchStatus.progress.failed}</span>
-                      <span style={{ color: '#D97706', fontWeight: 'bold' }}>Pending: {batchStatus.progress.pending}</span>
+                      <span className="count-sent">Sent: {batchStatus.progress.sent}</span>
+                      <span className="count-failed">Failed: {batchStatus.progress.failed}</span>
+                      <span className="count-pending">Pending: {batchStatus.progress.pending}</span>
                     </div>
 
-                    <div style={{ maxHeight: '150px', overflowY: 'auto', border: '1px solid var(--border)', borderRadius: '4px', fontSize: '0.8rem', background: 'var(--bg-main)' }}>
+                    <div className="batch-results-list">
                       {batchStatus.results?.slice(-5).reverse().map((res: any, idx: number) => (
-                        <div key={idx} style={{ padding: '6px 10px', borderBottom: idx < 4 ? '1px solid var(--border)' : 'none', display: 'flex', justifyContent: 'space-between' }}>
+                        <div className="batch-result-row" key={idx}>
                           <span className="mono">{res.chatId}</span>
-                          <span style={{ color: res.status === 'sent' ? '#16A34A' : res.status === 'failed' ? '#DC2626' : '#9CA3AF', fontWeight: '500' }}>
+                          <span className={`batch-result-status batch-result-status--${res.status}`}>
                             {res.status === 'sent' ? 'Sent' : res.status === 'failed' ? `Failed: ${res.error?.message || 'Error'}` : 'Pending'}
                           </span>
                         </div>
